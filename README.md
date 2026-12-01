@@ -44,7 +44,7 @@ Before the first run, point `targets` at a local cache directory with `targets::
 In overview, the pipeline:
 
 1. Processes the raw piracy-attack, wind, and fuel data in R.
-2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level dataset is pulled locally.
+2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions within 450 km of each attack, by vessel class. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level dataset is pulled locally.
 3. Estimates the grid-cell and voyage-level models, including robustness checks.
 4. Generates the final figures and tables.
 
@@ -53,6 +53,10 @@ In overview, the pipeline:
 Some of the input data are **proprietary** and cannot be redistributed in this repository. In particular, the vessel-tracking and fuel data are accessed under data-use agreements and require separate credentials; the wind data are too large to host on GitHub. Scripts that depend on restricted inputs note this at the top of the file.
 
 A self-contained replication package that bundles the processed, redistributable data is in preparation. We are currently securing a hosting service for it; this README will be updated with access instructions once that is finalized. In the meantime, researchers who need access to the restricted inputs for replication should contact the corresponding author of the manuscript.
+
+## AI use disclosure
+
+Claude Code (Anthropic) was used to help write the attack-sphere query (`sql/attack_sphere_data.sql`) and its target in `_targets.R`.
 
 ## License
 
