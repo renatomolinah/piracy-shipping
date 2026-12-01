@@ -713,7 +713,8 @@ list(
   ),
   # Aggregate shipping activity, costs, and emissions inside a 450 km sphere
   # around each attack
-  # Each row is an attack sphere by date, for all dates in the study period
+  # Each row is an attack sphere by date by vessel class, with all dates in the
+  # study period for each vessel class that is ever in the sphere
   # Costs and emissions are calculated the same way as for the voyage-level analysis
   tar_file_read(
     name = attack_sphere_data_bq,

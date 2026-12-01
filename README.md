@@ -44,7 +44,7 @@ Before the first run, point `targets` at a local cache directory with `targets::
 In overview, the pipeline:
 
 1. Processes the raw piracy-attack, wind, and fuel data in R.
-2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions within 450 km of each attack. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level dataset is pulled locally.
+2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions within 450 km of each attack, by vessel class. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level dataset is pulled locally.
 3. Estimates the grid-cell and voyage-level models, including robustness checks.
 4. Generates the final figures and tables.
 
