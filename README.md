@@ -44,7 +44,7 @@ Before the first run, point `targets` at a local cache directory with `targets::
 In overview, the pipeline:
 
 1. Processes the raw piracy-attack, wind, and fuel data in R.
-2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions within 450 km of each attack, by vessel class, plus a table of the `0.5°` pixels around each attack. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level and attack-sphere datasets are pulled locally as yearly parquet files.
+2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions within 450 km of each attack, by vessel class, the same in 0–80, 80–160, 160–300, and 300–450 km rings around each attack in the Gulf of Guinea hotspot, and a table of the `0.5°` pixels around each attack. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level and attack-sphere datasets are pulled locally as yearly parquet files.
 3. Estimates the grid-cell and voyage-level models, including robustness checks.
 4. Generates the final figures and tables.
 
@@ -56,7 +56,7 @@ A self-contained replication package that bundles the processed, redistributable
 
 ## AI use disclosure
 
-Claude Code (Anthropic) was used to help write the attack-sphere and queen-neighbor queries (`sql/attack_sphere_data.sql` and `sql/attack_queen_neighbors.sql`), their targets in `_targets.R`, and the attack-sphere download (`download_year_of_bq_table()` in `r/targets_functions.R`).
+Claude Code (Anthropic) was used to help write the attack-sphere, attack-sphere ring, and queen-neighbor queries (`sql/attack_sphere_data.sql`, `sql/attack_sphere_rings.sql`, and `sql/attack_queen_neighbors.sql`), their targets in `_targets.R`, and the attack-sphere download (`download_year_of_bq_table()` in `r/targets_functions.R`).
 
 ## License
 

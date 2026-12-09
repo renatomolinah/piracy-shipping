@@ -784,6 +784,66 @@ list(
     pattern = map(attack_sphere_data_years),
     format = "file"
   ),
+  # Gulf of Guinea hotspot bounding box, to select attacks for the rings below
+  tar_target(
+    name = gulf_of_guinea_hotspot,
+    dplyr::filter(hotspots, cluster == "hotspot_gulf_of_guinea")
+  ),
+  # Daily shipping activity, costs, and emissions in rings around each attack
+  # in the Gulf of Guinea hotspot: 0-80, 80-160, 160-300, and 300-450 km
+  tar_file_read(
+    name = attack_sphere_rings_bq,
+    command = "sql/attack_sphere_rings.sql",
+    read = run_gfw_query(
+      sql = readr::read_file(!!.x) |>
+        stringr::str_glue(
+          sphere_radius_km = 450,
+          ring_inner_radii_km = "0, 80, 160, 300",
+          lon_min = gulf_of_guinea_hotspot$lon_min,
+          lon_max = gulf_of_guinea_hotspot$lon_max,
+          lat_min = gulf_of_guinea_hotspot$lat_min,
+          lat_max = gulf_of_guinea_hotspot$lat_max,
+          asam_data_table = asam_data_bq$tableReference$tableId,
+          ungridded_data_table = ungridded_data_bq$tableReference$tableId,
+          keep_these_trips_table = keep_these_trips_bq$tableReference$tableId,
+          vessel_info_table = vessel_info_bq$tableReference$tableId,
+          fuel_price_table = fuel_data_bq$tableReference$tableId,
+          study_period_starting_date = study_period_starting_date,
+          study_period_ending_date = study_period_ending_date
+        ),
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_table_name = paste0(
+        "attack_sphere_rings_gulf_of_guinea_v_",
+        model_version
+      ),
+      bq_billing_project = bq_billing_project
+    ),
+  ),
+  # Download the rings one year at a time, with zeros, for collaborators who
+  # use Box and not BigQuery
+  tar_target(
+    name = attack_sphere_rings_files,
+    download_year_of_bq_table(
+      year = attack_sphere_data_years,
+      bq_table_name = attack_sphere_rings_bq$tableReference$tableId,
+      date_column = "date",
+      order_by = c(
+        "attack_id",
+        "inner_radius_km",
+        "best_vessel_type",
+        "best_vessel_type_cargo",
+        "registry_vessel_type_any_cargo",
+        "registry_vessel_type_always_cargo",
+        "date"
+      ),
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_billing_project = bq_billing_project
+    ),
+    pattern = map(attack_sphere_data_years),
+    format = "file"
+  ),
   # Make figure with global map showing attacks shipping activity
   # As well as time series of attack
   tar_file_read(
