@@ -728,6 +728,29 @@ list(
       ),
     pattern = map(voyage_data_years)
   ),
+  # Aggregate daily shipping activity, costs, and emissions within 450 km of
+  # each attack, by vessel class
+  tar_file_read(
+    name = attack_sphere_data_bq,
+    command = here::here("sql/attack_sphere_data.sql"),
+    read = run_gfw_query(
+      sql = readr::read_file(!!.x) |>
+        stringr::str_glue(
+          sphere_radius_km = 450,
+          asam_data_table = asam_data_bq$tableReference$tableId,
+          ungridded_data_table = ungridded_data_bq$tableReference$tableId,
+          keep_these_trips_table = keep_these_trips_bq$tableReference$tableId,
+          vessel_info_table = vessel_info_bq$tableReference$tableId,
+          fuel_price_table = fuel_data_bq$tableReference$tableId,
+          study_period_starting_date = study_period_starting_date,
+          study_period_ending_date = study_period_ending_date
+        ),
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_table_name = paste0("attack_sphere_data_450_km_v_", model_version),
+      bq_billing_project = bq_billing_project
+    ),
+  ),
   # Make figure with global map showing attacks shipping activity
   # As well as time series of attack
   tar_file_read(
