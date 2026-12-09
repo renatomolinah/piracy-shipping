@@ -28,6 +28,8 @@ ggplot2::theme_set(ggplot2::theme_minimal(base_size = 7))
 
 # Note: Any target name that includes _bq at the end creates a table on BigQuery
 # in the emlab-gcp.piracy dataset
+# File targets use paths relative to the project root, not here::here(). The
+# store records these paths, so absolute paths only match one person's machine.
 list(
   # Set version of model run
   tar_target(
@@ -48,7 +50,7 @@ list(
   # Load ASAM data that was verified by JC's students
   tar_file_read(
     name = asam_data,
-    command = here::here("data/processed/clean_asam_data.gpkg"),
+    command = "data/processed/clean_asam_data.gpkg",
     read = sf::read_sf(!!.x) |>
       # Standard is to have geometry column called geom
       dplyr::rename(geometry = geom) |>
@@ -113,9 +115,7 @@ list(
   # Process wind data to 5x5 degree grids
   tar_file_read(
     name = wind_data,
-    command = here::here(
-      "data/raw/era5_wind/era5_monthly_average_wind_08052025.nc"
-    ),
+    command = "data/raw/era5_wind/era5_monthly_average_wind_08052025.nc",
     read = process_wind_data(!!.x, pixel_size = weather_pixel_size)
   ),
   # Upload monthly wind data to BQ
@@ -136,8 +136,9 @@ list(
   # Process monthly wave data to 5x5 degree grids
   tar_file_read(
     name = wave_data,
-    command = here::here(
-      "data/raw/era5_surface_wave_height/era5_monthly_average_wave_08052025.nc"
+    command = file.path(
+      "data/raw/era5_surface_wave_height",
+      "era5_monthly_average_wave_08052025.nc"
     ),
     read = process_wave_data(!!.x, pixel_size = weather_pixel_size)
   ),
@@ -160,8 +161,9 @@ list(
   # This interpolates missing dates using price from previous date
   tar_file_read(
     name = fuel_data,
-    command = here::here(
-      "data/raw/bunker_index/april_9_2026_download/bix_world_ifo_380_index.csv"
+    command = file.path(
+      "data/raw/bunker_index/april_9_2026_download",
+      "bix_world_ifo_380_index.csv"
     ),
     read = process_fuel_data(!!.x)
   ),
@@ -178,7 +180,7 @@ list(
   # Generate vessel characteristic info and save on BigQuery
   tar_file_read(
     name = vessel_info_bq,
-    command = here::here("sql/vessel_info.sql"),
+    command = "sql/vessel_info.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x),
       bq_data_project = bq_data_project,
@@ -190,7 +192,7 @@ list(
   # Get voyage trip info in BigQuery
   tar_file_read(
     name = voyage_info_bq,
-    command = here::here("sql/voyage_info.sql"),
+    command = "sql/voyage_info.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -208,7 +210,7 @@ list(
   # This ungridded dataset will serve as the basis of all gridded and voyage-level datasets
   tar_file_read(
     name = ungridded_data_bq,
-    command = here::here("sql/ungridded_data.sql"),
+    command = "sql/ungridded_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -232,7 +234,7 @@ list(
   # First, let's just make trip-level summary stats
   tar_file_read(
     name = trip_summary_stats_for_filtering_bq,
-    command = here::here("sql/trip_summary_stats_for_filtering.sql"),
+    command = "sql/trip_summary_stats_for_filtering.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -250,7 +252,7 @@ list(
   ),
   tar_file_read(
     name = keep_these_trips_bq,
-    command = here::here("sql/keep_these_trips.sql"),
+    command = "sql/keep_these_trips.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -267,7 +269,7 @@ list(
   # weather data to the trip level, by averaging weather conditions over the route pixels and time of each trip
   tar_file_read(
     name = trip_level_weather_bq,
-    command = here::here("sql/trip_level_weather_data.sql"),
+    command = "sql/trip_level_weather_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -287,7 +289,7 @@ list(
   # This will eventually further be aggregated to the voyage-level for the voyage-level analysis
   tar_file_read(
     name = gridded_data_5_bq,
-    command = here::here("sql/gridded_data.sql"),
+    command = "sql/gridded_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -309,7 +311,7 @@ list(
   # For robustness check, make another version of this table that is 3x3 degrees
   tar_file_read(
     name = gridded_data_3_bq,
-    command = here::here("sql/gridded_data.sql"),
+    command = "sql/gridded_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -331,7 +333,7 @@ list(
   # For robustness check, make another version of this table that is 7x7 degrees
   tar_file_read(
     name = gridded_data_7_bq,
-    command = here::here("sql/gridded_data.sql"),
+    command = "sql/gridded_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -354,7 +356,7 @@ list(
   # This will be the basis of the grid-level analysis
   tar_file_read(
     name = gridded_data_0_5_bq,
-    command = here::here("sql/gridded_data_0_5.sql"),
+    command = "sql/gridded_data_0_5.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -376,7 +378,7 @@ list(
   # Make 0.1x0.1 degree version for grid-level analysis robustness checks
   tar_file_read(
     name = gridded_data_0_1_bq,
-    command = here::here("sql/gridded_data_0_5.sql"),
+    command = "sql/gridded_data_0_5.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -398,7 +400,7 @@ list(
   # Make 1x1 degree version for grid-level analysis robustness checks
   tar_file_read(
     name = gridded_data_1_bq,
-    command = here::here("sql/gridded_data_0_5.sql"),
+    command = "sql/gridded_data_0_5.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -420,7 +422,7 @@ list(
   # Generate some gridded pirate attack data, for the grid-level analysis
   tar_file_read(
     name = gridded_pirate_attacks_0_5_bq,
-    command = here::here("sql/gridded_pirate_attacks.sql"),
+    command = "sql/gridded_pirate_attacks.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -440,7 +442,7 @@ list(
   # pixel (second-order queen neighbors)
   tar_file_read(
     name = attack_queen_neighbors_0_5_bq,
-    command = here::here("sql/attack_queen_neighbors.sql"),
+    command = "sql/attack_queen_neighbors.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -456,7 +458,7 @@ list(
   # Make a 1x1 degree variant for robustness checks
   tar_file_read(
     name = gridded_pirate_attacks_1_bq,
-    command = here::here("sql/gridded_pirate_attacks.sql"),
+    command = "sql/gridded_pirate_attacks.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -475,7 +477,7 @@ list(
   # Make a 0.1x0.1 degree variant for robustness checks
   tar_file_read(
     name = gridded_pirate_attacks_0_1_bq,
-    command = here::here("sql/gridded_pirate_attacks.sql"),
+    command = "sql/gridded_pirate_attacks.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -494,7 +496,7 @@ list(
   # Also make a 5x5 degree version, for making figures
   tar_file_read(
     name = gridded_pirate_attacks_5_bq,
-    command = here::here("sql/gridded_pirate_attacks.sql"),
+    command = "sql/gridded_pirate_attacks.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -513,7 +515,7 @@ list(
   # Here we summarize aggregate spatial shipping activity at 0.5x0.5 degrees, for making a global map
   tar_file_read(
     name = aggregate_spatial_shipping_activity_bq,
-    command = here::here("sql/aggregate_spatial_shipping_activity.sql"),
+    command = "sql/aggregate_spatial_shipping_activity.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -548,7 +550,7 @@ list(
   # First do 5 degree version
   tar_file_read(
     name = total_rolling_route_attacks_per_trip_5_degrees_bq,
-    command = here::here("sql/total_rolling_route_attacks_per_trip.sql"),
+    command = "sql/total_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -570,7 +572,7 @@ list(
   # Also do 3 degree version
   tar_file_read(
     name = total_rolling_route_attacks_per_trip_3_degrees_bq,
-    command = here::here("sql/total_rolling_route_attacks_per_trip.sql"),
+    command = "sql/total_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -592,7 +594,7 @@ list(
   # Also do 7 degree version
   tar_file_read(
     name = total_rolling_route_attacks_per_trip_7_degrees_bq,
-    command = here::here("sql/total_rolling_route_attacks_per_trip.sql"),
+    command = "sql/total_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -615,7 +617,7 @@ list(
   # Run the query to generate average_rolling_route_attacks_per_trip_sql
   tar_file_read(
     name = average_rolling_route_attacks_per_trip_5_degrees_bq,
-    command = here::here("sql/average_rolling_route_attacks_per_trip.sql"),
+    command = "sql/average_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -637,7 +639,7 @@ list(
   # Also do 3 degree version
   tar_file_read(
     name = average_rolling_route_attacks_per_trip_3_degrees_bq,
-    command = here::here("sql/average_rolling_route_attacks_per_trip.sql"),
+    command = "sql/average_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -659,7 +661,7 @@ list(
   # Also do 3 degree version
   tar_file_read(
     name = average_rolling_route_attacks_per_trip_7_degrees_bq,
-    command = here::here("sql/average_rolling_route_attacks_per_trip.sql"),
+    command = "sql/average_rolling_route_attacks_per_trip.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -682,7 +684,7 @@ list(
   # Run query to generate voyage-level data and save on BigQuery
   tar_file_read(
     name = voyage_data_bq,
-    command = here::here("sql/voyage_data.sql"),
+    command = "sql/voyage_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -732,7 +734,7 @@ list(
   # each attack, by vessel class
   tar_file_read(
     name = attack_sphere_data_bq,
-    command = here::here("sql/attack_sphere_data.sql"),
+    command = "sql/attack_sphere_data.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -767,7 +769,7 @@ list(
   # Summarize annual shipping activity by EEZ
   tar_file_read(
     name = shipping_activity_by_year_eez_bq,
-    command = here::here("sql/shipping_activity_by_year_eez.sql"),
+    command = "sql/shipping_activity_by_year_eez.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -799,7 +801,7 @@ list(
   # For each route, find the 3 degree pixels and dates that vessels travel along
   tar_file_read(
     name = route_pixel_dates_bq,
-    command = here::here("sql/route_pixel_dates.sql"),
+    command = "sql/route_pixel_dates.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -817,7 +819,7 @@ list(
   # For each route, find the pixels that vessels travel through across all time
   tar_file_read(
     name = route_pixels_all_time_bq,
-    command = here::here("sql/route_pixels_all_time.sql"),
+    command = "sql/route_pixels_all_time.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -834,7 +836,7 @@ list(
   ),
   tar_file_read(
     name = gridded_pirate_attacks_3_bq,
-    command = here::here("sql/gridded_pirate_attacks.sql"),
+    command = "sql/gridded_pirate_attacks.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -856,7 +858,7 @@ list(
   # Use 90% threshold - 90% of voyages need to have passed through pixel for it to be considered on the route
   tar_file_read(
     name = route_all_time_date_has_attack_90p_threshold_bq,
-    command = here::here("sql/route_all_time_date_has_attack.sql"),
+    command = "sql/route_all_time_date_has_attack.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -878,7 +880,7 @@ list(
   # Use 75% threshold - 75% of voyages need to have passed through pixel for it to be considered on the route
   tar_file_read(
     name = route_all_time_date_has_attack_75p_threshold_bq,
-    command = here::here("sql/route_all_time_date_has_attack.sql"),
+    command = "sql/route_all_time_date_has_attack.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -902,7 +904,7 @@ list(
   # so if a route hadn't actually been traversed before a particular date, there won't be any rows for that route-date
   tar_file_read(
     name = route_prior_date_pixels_bq,
-    command = here::here("sql/route_prior_date_pixels.sql"),
+    command = "sql/route_prior_date_pixels.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -924,7 +926,7 @@ list(
   # using routes as the pixels that voyages passed through before or on each date
   tar_file_read(
     name = route_prior_date_has_attack_bq,
-    command = here::here("sql/route_prior_date_has_attack.sql"),
+    command = "sql/route_prior_date_has_attack.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -946,7 +948,7 @@ list(
   # either the Suez Canal, or around the Cape of Good Hope
   tar_file_read(
     name = suez_canal_or_cape_good_hope_pings_bq,
-    command = here::here("sql/suez_canal_or_cape_good_hope_pings.sql"),
+    command = "sql/suez_canal_or_cape_good_hope_pings.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -966,7 +968,7 @@ list(
   # Pull trip-level summary data for those that pass through suez canal or around cape of good hope
   tar_file_read(
     name = suez_canal_or_cape_good_hope_trip_level_bq,
-    command = here::here("sql/suez_canal_or_cape_good_hope_trip_level.sql"),
+    command = "sql/suez_canal_or_cape_good_hope_trip_level.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -1008,7 +1010,7 @@ list(
   # suez canal or around cape of good hope
   tar_file_read(
     name = suez_canal_or_cape_good_hope_daily_trips_bq,
-    command = here::here("sql/suez_canal_or_cape_good_hope_daily_trips.sql"),
+    command = "sql/suez_canal_or_cape_good_hope_daily_trips.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
@@ -1050,9 +1052,7 @@ list(
   # suez canal or around cape of good hope
   tar_file_read(
     name = suez_canal_or_cape_good_hope_spatial_activity_bq,
-    command = here::here(
-      "sql/suez_canal_or_cape_good_hope_spatial_activity.sql"
-    ),
+    command = "sql/suez_canal_or_cape_good_hope_spatial_activity.sql",
     read = run_gfw_query(
       sql = readr::read_file(!!.x) |>
         stringr::str_glue(
