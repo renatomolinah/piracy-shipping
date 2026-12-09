@@ -1,0 +1,153 @@
+-- Description:
+-- Daily shipping activity, costs, and emissions inside a sphere around each attack.
+-- Each row is an attack by date by vessel class. All combinations are included,
+-- with 0s where there are no trips.
+#standardSQL
+WITH
+  attack_spheres AS(
+  SELECT
+    reference attack_id,
+    DATE(date) attack_date,
+    ST_GEOGPOINT(lon, lat) attack_position
+  FROM
+    `emlab-gcp.piracy.{asam_data_table}`),
+  -- Same design speed filter as code/0.0_data_set_up.R
+  -- Without it, negative design speeds give negative fuel consumption
+  vessel_info AS(
+  SELECT
+    mmsi,
+    crew,
+    best_vessel_type,
+    best_vessel_type_cargo,
+    registry_vessel_type_any_cargo,
+    registry_vessel_type_always_cargo
+  FROM
+    `emlab-gcp.piracy.{vessel_info_table}`
+  WHERE
+    design_speed >= 10),
+  fuel_prices AS(
+  SELECT
+    date departure_date,
+    price_usd_mt
+  FROM
+    `emlab-gcp.piracy.{fuel_price_table}`),
+  ungridded_data AS(
+  SELECT
+    mmsi,
+    trip_id,
+    DATE(departure_timestamp) departure_date,
+    DATE(timestamp) date,
+    ST_GEOGPOINT(lon, lat) ais_position,
+    hours,
+    distance_km,
+    -- This can be NULL when hours is 0, but no fuel is used
+    IF(hours = 0,0,main_fuel_consumption_mt_inst) main_fuel_mt,
+    aux_fuel_consumption_mt_inst aux_fuel_mt
+  FROM
+    `emlab-gcp.piracy.{ungridded_data_table}`
+    -- Only keep data from list of filtered trips
+  JOIN(SELECT trip_id FROM `emlab-gcp.piracy.{keep_these_trips_table}`) USING(trip_id)),
+  -- Fuel costs and emissions are the same as the _inst versions in voyage_data.sql
+  -- Labor costs are the same as code/4.1_cost_regressions.R (5.55 USD per hour, fixed 2018 ITF wage rate)
+  ais_positions AS(
+  SELECT
+    * EXCEPT(mmsi, departure_date, crew, hours, main_fuel_mt, aux_fuel_mt, price_usd_mt),
+    price_usd_mt * (main_fuel_mt + aux_fuel_mt) fuel_cost_usd,
+    crew * hours * 5.55 labor_cost_usd,
+    3.17 * (main_fuel_mt + aux_fuel_mt) emissions_co2_mt,
+    87 * main_fuel_mt + 57 * aux_fuel_mt emissions_nox_kg,
+    20 * 3.3 * (main_fuel_mt + aux_fuel_mt) emissions_sox_kg
+  FROM
+    ungridded_data
+  JOIN
+    vessel_info
+  USING
+    (mmsi)
+  LEFT JOIN
+    fuel_prices
+  USING
+    (departure_date)),
+  -- Aggregate by trip first, so BigQuery doesn't have to count distinct trips across all pings
+  by_attack_date_trip AS(
+  SELECT
+    attack_id,
+    date,
+    trip_id,
+    best_vessel_type,
+    best_vessel_type_cargo,
+    registry_vessel_type_any_cargo,
+    registry_vessel_type_always_cargo,
+    SUM(distance_km) distance_km,
+    SUM(fuel_cost_usd) fuel_cost_usd,
+    SUM(labor_cost_usd) labor_cost_usd,
+    SUM(emissions_co2_mt) emissions_co2_mt,
+    SUM(emissions_nox_kg) emissions_nox_kg,
+    SUM(emissions_sox_kg) emissions_sox_kg
+  FROM
+    ais_positions
+  JOIN
+    attack_spheres
+  ON
+    ST_DWITHIN(ais_position, attack_position, {sphere_radius_km} * 1000)
+  GROUP BY ALL),
+  by_attack_date_class AS(
+  SELECT
+    attack_id,
+    date,
+    best_vessel_type,
+    best_vessel_type_cargo,
+    registry_vessel_type_any_cargo,
+    registry_vessel_type_always_cargo,
+    -- Each row is a trip
+    COUNT(*) number_trips,
+    -- These trips are not included in total_cost_usd
+    COUNTIF(fuel_cost_usd + labor_cost_usd IS NULL) number_trips_missing_cost,
+    SUM(distance_km) total_distance_km,
+    SUM(fuel_cost_usd) total_fuel_cost_usd,
+    SUM(labor_cost_usd) total_labor_cost_usd,
+    SUM(fuel_cost_usd + labor_cost_usd) total_cost_usd,
+    SUM(emissions_co2_mt) total_emissions_co2_mt,
+    SUM(emissions_nox_kg) total_emissions_nox_kg,
+    SUM(emissions_sox_kg) total_emissions_sox_kg
+  FROM
+    by_attack_date_trip
+  GROUP BY ALL),
+  all_combinations AS(
+  SELECT
+    attack_id,
+    date,
+    date = attack_date date_has_attack,
+    best_vessel_type,
+    best_vessel_type_cargo,
+    registry_vessel_type_any_cargo,
+    registry_vessel_type_always_cargo
+  FROM
+    attack_spheres
+  CROSS JOIN
+    UNNEST(GENERATE_DATE_ARRAY('{study_period_starting_date}', '{study_period_ending_date}')) AS date
+  CROSS JOIN
+    (SELECT DISTINCT * EXCEPT(mmsi, crew) FROM vessel_info))
+SELECT
+  all_combinations.*,
+  IFNULL(number_trips,0) number_trips,
+  IFNULL(number_trips_missing_cost,0) number_trips_missing_cost,
+  IFNULL(total_distance_km,0) total_distance_km,
+  -- Keep these as NULL if there are trips, but they are all missing data
+  IF(number_trips IS NULL,0,total_fuel_cost_usd) total_fuel_cost_usd,
+  IF(number_trips IS NULL,0,total_labor_cost_usd) total_labor_cost_usd,
+  IF(number_trips IS NULL,0,total_cost_usd) total_cost_usd,
+  IF(number_trips IS NULL,0,total_emissions_co2_mt) total_emissions_co2_mt,
+  IF(number_trips IS NULL,0,total_emissions_nox_kg) total_emissions_nox_kg,
+  IF(number_trips IS NULL,0,total_emissions_sox_kg) total_emissions_sox_kg
+FROM
+  all_combinations
+LEFT JOIN
+  by_attack_date_class
+ON
+  all_combinations.attack_id = by_attack_date_class.attack_id
+  AND all_combinations.date = by_attack_date_class.date
+  -- best_vessel_type can be NULL, which = doesn't match
+  AND all_combinations.best_vessel_type IS NOT DISTINCT FROM by_attack_date_class.best_vessel_type
+  AND all_combinations.best_vessel_type_cargo = by_attack_date_class.best_vessel_type_cargo
+  AND all_combinations.registry_vessel_type_any_cargo = by_attack_date_class.registry_vessel_type_any_cargo
+  AND all_combinations.registry_vessel_type_always_cargo = by_attack_date_class.registry_vessel_type_always_cargo
