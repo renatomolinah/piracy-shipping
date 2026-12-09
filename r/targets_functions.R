@@ -89,6 +89,47 @@ download_year_of_voyage_data <- function(
     )))
 }
 
+#' Download one year of a BigQuery table to a parquet file
+#'
+#' @description Pulls one year of a BigQuery table and saves it as a parquet
+#'   file in `data/processed/<bq_table_name>/`, for collaborators who use Box
+#'   and not BigQuery. Rows are sorted so the file compresses well and is easy
+#'   to browse.
+#' @param year Year to download.
+#' @param bq_table_name Name of the BigQuery table.
+#' @param date_column Name of the date column used to pick the year.
+#' @param order_by Character vector of columns to sort the rows by.
+#' @param bq_data_project BigQuery project holding the table.
+#' @param bq_dataset BigQuery dataset holding the table.
+#' @param bq_billing_project Project to bill the query to.
+#' @return Path to the parquet file, relative to the project root.
+download_year_of_bq_table <- function(
+  year,
+  bq_table_name,
+  date_column,
+  order_by,
+  bq_data_project,
+  bq_dataset,
+  bq_billing_project
+) {
+  directory <- file.path("data/processed", bq_table_name)
+  dir.create(directory, showWarnings = FALSE)
+  path <- file.path(directory, glue::glue("{bq_table_name}_{year}.parquet"))
+
+  bigrquery::bq_project_query(
+    bq_billing_project,
+    glue::glue(
+      "SELECT * FROM `{bq_data_project}.{bq_dataset}.{bq_table_name}`
+      WHERE EXTRACT(YEAR FROM {date_column}) = {year}
+      ORDER BY {paste(order_by, collapse = ', ')}"
+    )
+  ) |>
+    bigrquery::bq_table_download() |>
+    arrow::write_parquet(sink = path, compression = "zstd")
+
+  path
+}
+
 # This function pulls GFW data locally from a specific table
 pull_gfw_data_locally <- function(
   bq_table_name,

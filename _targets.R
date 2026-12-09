@@ -753,6 +753,37 @@ list(
       bq_billing_project = bq_billing_project
     ),
   ),
+  # Years of attack sphere data, so we can download them one at a time
+  tar_target(
+    name = attack_sphere_data_years,
+    seq(
+      lubridate::year(study_period_starting_date),
+      lubridate::year(study_period_ending_date)
+    )
+  ),
+  # Download the attack sphere data one year at a time, with zeros, for
+  # collaborators who use Box and not BigQuery
+  tar_target(
+    name = attack_sphere_data_files,
+    download_year_of_bq_table(
+      year = attack_sphere_data_years,
+      bq_table_name = attack_sphere_data_bq$tableReference$tableId,
+      date_column = "date",
+      order_by = c(
+        "attack_id",
+        "best_vessel_type",
+        "best_vessel_type_cargo",
+        "registry_vessel_type_any_cargo",
+        "registry_vessel_type_always_cargo",
+        "date"
+      ),
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_billing_project = bq_billing_project
+    ),
+    pattern = map(attack_sphere_data_years),
+    format = "file"
+  ),
   # Make figure with global map showing attacks shipping activity
   # As well as time series of attack
   tar_file_read(
