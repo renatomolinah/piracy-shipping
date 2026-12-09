@@ -436,6 +436,23 @@ list(
       bq_billing_project = bq_billing_project
     ),
   ),
+  # For each attack, find the 0.5 degree pixels within two pixels of the attack
+  # pixel (second-order queen neighbors)
+  tar_file_read(
+    name = attack_queen_neighbors_0_5_bq,
+    command = here::here("sql/attack_queen_neighbors.sql"),
+    read = run_gfw_query(
+      sql = readr::read_file(!!.x) |>
+        stringr::str_glue(
+          pixel_size = 0.5,
+          asam_data_table = asam_data_bq$tableReference$tableId
+        ),
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_table_name = paste0("attack_queen_neighbors_0_5_v_", model_version),
+      bq_billing_project = bq_billing_project
+    ),
+  ),
   # Make a 1x1 degree variant for robustness checks
   tar_file_read(
     name = gridded_pirate_attacks_1_bq,
