@@ -102,7 +102,7 @@ download_year_of_voyage_data <- function(
 #' @param bq_data_project BigQuery project holding the table.
 #' @param bq_dataset BigQuery dataset holding the table.
 #' @param bq_billing_project Project to bill the query to.
-#' @param chunk_rows Number of rows to download at a time.
+#' @param chunk_rows About how many rows to download at a time.
 #' @return Path to the parquet file, relative to the project root.
 download_year_of_bq_table <- function(
   year,
@@ -118,28 +118,59 @@ download_year_of_bq_table <- function(
   dir.create(directory, showWarnings = FALSE)
   path <- file.path(directory, glue::glue("{bq_table_name}_{year}.parquet"))
 
-  query_results <- bigrquery::bq_project_query(
+  # One year of the table, which BigQuery saves as a temporary table
+  year_table <- bigrquery::bq_project_query(
     bq_billing_project,
     glue::glue(
       "SELECT * FROM `{bq_data_project}.{bq_dataset}.{bq_table_name}`
-      WHERE EXTRACT(YEAR FROM {date_column}) = {year}
-      ORDER BY {paste(order_by, collapse = ', ')}"
+      WHERE EXTRACT(YEAR FROM {date_column}) = {year}"
     )
+  )
+  year_table_id <- paste(
+    year_table$project,
+    year_table$dataset,
+    year_table$table,
+    sep = "."
   )
 
   # bq_table_download() saves the whole download to temporary files before
-  # reading it, and a year can be bigger than the free disk space. So we
-  # download it in chunks, which keep the same order.
-  seq(0, bigrquery::bq_table_nrow(query_results) - 1, by = chunk_rows) |>
-    purrr::map(\(start_index) {
-      bigrquery::bq_table_download(
-        query_results,
-        n_max = chunk_rows,
-        start_index = start_index
-      )
+  # reading it, and a year can be bigger than the free disk space. Its
+  # start_index argument only works for the first page (bigrquery 1.5.1), so
+  # we split the year into chunks by the first column we sort by instead.
+  first_column <- order_by[1]
+  rows_by_value <- bigrquery::bq_project_query(
+    bq_billing_project,
+    glue::glue(
+      "SELECT {first_column} value, COUNT(*) n FROM `{year_table_id}`
+      GROUP BY value ORDER BY value"
+    )
+  ) |>
+    bigrquery::bq_table_download()
+  chunks <- split(
+    rows_by_value$value,
+    (cumsum(rows_by_value$n) - rows_by_value$n) %/% chunk_rows
+  )
+
+  # The chunks are in sort order, so together they're sorted too
+  year_data <- chunks |>
+    purrr::map(\(values) {
+      bigrquery::bq_project_query(
+        bq_billing_project,
+        glue::glue(
+          "SELECT * FROM `{year_table_id}`
+          WHERE {first_column} IN UNNEST(@values)
+          ORDER BY {paste(order_by, collapse = ', ')}"
+        ),
+        parameters = list(values = bigrquery::bq_param_array(values))
+      ) |>
+        bigrquery::bq_table_download()
     }) |>
-    dplyr::bind_rows() |>
-    arrow::write_parquet(sink = path, compression = "zstd")
+    dplyr::bind_rows()
+
+  # Rows with a missing value in first_column would be left out
+  stopifnot(nrow(year_data) == bigrquery::bq_table_nrow(year_table))
+
+  arrow::write_parquet(year_data, sink = path, compression = "zstd")
 
   path
 }
