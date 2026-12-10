@@ -2,8 +2,23 @@
 -- Daily shipping activity, costs, and emissions in rings around each attack in a hotspot
 -- (e.g., 0-80 km, 80-160 km). Each row is an attack by ring by date by vessel class.
 -- All combinations are included, with 0s where there are no trips.
+-- Inputs:
+-- {asam_data_table}: piracy attacks, with their date and location
+-- {ungridded_data_table}: AIS positions for each trip, with hours, distance, and fuel use
+-- {keep_these_trips_table}: trips to keep (from sql/keep_these_trips.sql)
+-- {vessel_info_table}: vessel class, crew size, and design speed for each vessel
+-- {fuel_price_table}: daily fuel prices (USD per metric ton)
+-- {lon_min}, {lon_max}, {lat_min}, {lat_max}: hotspot bounding box (degrees), to select attacks
+-- {ring_inner_radii_km}: inner radius of each ring (km), e.g. 0, 80, 160, 300
+-- {sphere_radius_km}: outer radius of the last ring (km), e.g. 450
+-- {study_period_starting_date}, {study_period_ending_date}: first and last dates
+-- Ring boundaries:
+-- Distance is from each AIS position to the attack, on a sphere (BigQuery's default).
+-- Each ring includes its inner edge but not its outer edge: inner_radius_km <= distance < outer_radius_km.
+-- So a position exactly 80 km from the attack is in the 80-160 km ring.
+-- The last ring includes both edges (300 <= distance <= 450 km), since ST_DWITHIN includes 450 km.
 #standardSQL
--- Inner radius of the ring a distance falls in, e.g. 100 km is in the 80-160 km ring
+-- Inner radius of the ring a distance falls in, e.g. 80 or 100 km is in the 80-160 km ring
 CREATE TEMP FUNCTION
   ring_inner_radius_km(distance_km FLOAT64) AS (
     [{ring_inner_radii_km}][OFFSET(RANGE_BUCKET(distance_km, ARRAY<FLOAT64>[{ring_inner_radii_km}]) - 1)]);
@@ -15,8 +30,8 @@ WITH
     ST_GEOGPOINT(lon, lat) attack_position
   FROM
     `emlab-gcp.piracy.{asam_data_table}`
-  -- Same hotspot bounding box as generate_asam_with_hotspots(). This only selects
-  -- attacks; the rings count all traffic, inside or outside the hotspot.
+  -- Same hotspot bounding box as generate_asam_with_hotspots(), edges included. This
+  -- only selects attacks; the rings count all traffic, inside or outside the hotspot.
   WHERE
     lon BETWEEN {lon_min} AND {lon_max}
     AND lat BETWEEN {lat_min} AND {lat_max}),
