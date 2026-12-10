@@ -102,6 +102,7 @@ download_year_of_voyage_data <- function(
 #' @param bq_data_project BigQuery project holding the table.
 #' @param bq_dataset BigQuery dataset holding the table.
 #' @param bq_billing_project Project to bill the query to.
+#' @param chunk_rows Number of rows to download at a time.
 #' @return Path to the parquet file, relative to the project root.
 download_year_of_bq_table <- function(
   year,
@@ -110,21 +111,34 @@ download_year_of_bq_table <- function(
   order_by,
   bq_data_project,
   bq_dataset,
-  bq_billing_project
+  bq_billing_project,
+  chunk_rows = 5e6
 ) {
   directory <- file.path("data/processed", bq_table_name)
   dir.create(directory, showWarnings = FALSE)
   path <- file.path(directory, glue::glue("{bq_table_name}_{year}.parquet"))
 
-  bigrquery::bq_project_query(
+  query_results <- bigrquery::bq_project_query(
     bq_billing_project,
     glue::glue(
       "SELECT * FROM `{bq_data_project}.{bq_dataset}.{bq_table_name}`
       WHERE EXTRACT(YEAR FROM {date_column}) = {year}
       ORDER BY {paste(order_by, collapse = ', ')}"
     )
-  ) |>
-    bigrquery::bq_table_download() |>
+  )
+
+  # bq_table_download() saves the whole download to temporary files before
+  # reading it, and a year can be bigger than the free disk space. So we
+  # download it in chunks, which keep the same order.
+  seq(0, bigrquery::bq_table_nrow(query_results) - 1, by = chunk_rows) |>
+    purrr::map(\(start_index) {
+      bigrquery::bq_table_download(
+        query_results,
+        n_max = chunk_rows,
+        start_index = start_index
+      )
+    }) |>
+    dplyr::bind_rows() |>
     arrow::write_parquet(sink = path, compression = "zstd")
 
   path
