@@ -29,6 +29,50 @@ run_gfw_query <- function(
   bigrquery::bq_table_meta(table)
 }
 
+#' Run a query and save it as a partitioned, clustered BigQuery table
+#'
+#' @description Like run_gfw_query(), but the table is partitioned and
+#'   clustered, so queries that filter on those columns (e.g., one year) only
+#'   scan, and pay for, that part of the table.
+#' @param sql Query to run: a single SELECT statement, with no temporary
+#'   functions.
+#' @param bq_data_project BigQuery project to save the table in.
+#' @param bq_dataset BigQuery dataset to save the table in.
+#' @param bq_table_name Name of the table.
+#' @param bq_billing_project Project to bill the query to.
+#' @param partition_by Partitioning expression, e.g. `DATE_TRUNC(date, YEAR)`.
+#' @param cluster_by Character vector of up to 4 columns to cluster by.
+#' @return Table metadata, so targets can tell when the table changes.
+run_gfw_query_partitioned <- function(
+  sql,
+  bq_data_project,
+  bq_dataset,
+  bq_table_name,
+  bq_billing_project,
+  partition_by,
+  cluster_by
+) {
+  table <- bigrquery::bq_table(
+    project = bq_data_project,
+    table = bq_table_name,
+    dataset = bq_dataset
+  )
+
+  # bq_project_query() can't set partitioning or clustering on its
+  # destination table, so we create the table in the query instead
+  glue::glue(
+    "CREATE OR REPLACE TABLE `{bq_data_project}.{bq_dataset}.{bq_table_name}`
+    PARTITION BY {partition_by}
+    CLUSTER BY {paste(cluster_by, collapse = ', ')}
+    AS
+    {sql}"
+  ) |>
+    bigrquery::bq_perform_query(billing = bq_billing_project) |>
+    bigrquery::bq_job_wait()
+
+  bigrquery::bq_table_meta(table)
+}
+
 get_years_of_voyage_data <- function(bq_table_name, bq_billing_project) {
   # Get unique years
   years <- bigrquery::bq_project_query(
@@ -171,6 +215,181 @@ download_year_of_bq_table <- function(
   stopifnot(nrow(year_data) == bigrquery::bq_table_nrow(year_table))
 
   arrow::write_parquet(year_data, sink = path, compression = "zstd")
+
+  path
+}
+
+#' Download one year of a mostly-zeros BigQuery table to a parquet file
+#'
+#' @description Like download_year_of_bq_table(), for tables with a row for
+#'   every combination of cell (e.g., attack, ring, and date) and group (e.g.,
+#'   vessel class), with 0s where nothing happened. Only the rows where
+#'   something happened are downloaded, and the rows of 0s are filled back in
+#'   locally, for every cell and group the table has that year. So the file
+#'   has the same rows as the table, but most of them never pass through
+#'   BigQuery's slow download. The file is written a chunk at a time, in sort
+#'   order, so a year doesn't have to fit in memory.
+#' @param year Year to download.
+#' @param bq_table_name Name of the BigQuery table.
+#' @param date_column Name of the date column used to pick the year. Only the
+#'   year's partition is scanned if the table is partitioned by this column.
+#' @param cell_columns Columns that identify a cell. The first one is used to
+#'   split the year into chunks.
+#' @param group_columns Columns that identify a group within a cell.
+#' @param count_column Column that is above 0 in rows where something
+#'   happened, and 0 in the rows of 0s.
+#' @param order_by Character vector of columns to sort the rows by. Must start
+#'   with `cell_columns[1]`.
+#' @param bq_data_project BigQuery project holding the table.
+#' @param bq_dataset BigQuery dataset holding the table.
+#' @param bq_billing_project Project to bill the queries to.
+#' @param chunk_rows About how many rows to write at a time.
+#' @return Path to the parquet file, relative to the project root.
+download_year_of_zero_filled_bq_table <- function(
+  year,
+  bq_table_name,
+  date_column,
+  cell_columns,
+  group_columns,
+  count_column,
+  order_by,
+  bq_data_project,
+  bq_dataset,
+  bq_billing_project,
+  chunk_rows = 1e7
+) {
+  first_column <- cell_columns[1]
+  stopifnot(order_by[1] == first_column)
+
+  directory <- file.path("data/processed", bq_table_name)
+  dir.create(directory, showWarnings = FALSE)
+  path <- file.path(directory, glue::glue("{bq_table_name}_{year}.parquet"))
+
+  table_id <- glue::glue("`{bq_data_project}.{bq_dataset}.{bq_table_name}`")
+  # A range on the date column, rather than EXTRACT(YEAR ...), so BigQuery
+  # only scans that year's partition
+  this_year <- glue::glue(
+    "{date_column} BETWEEN '{year}-01-01' AND '{year}-12-31'"
+  )
+  download_query <- function(sql, bigint = "integer") {
+    bigrquery::bq_project_query(bq_billing_project, sql) |>
+      bigrquery::bq_table_download(bigint = bigint)
+  }
+
+  # Totals for the year, to check the file against. These can be too big for
+  # R's integers.
+  table_totals <- download_query(
+    glue::glue(
+      "SELECT
+        COUNT(*) number_rows,
+        COUNTIF({count_column} > 0) number_rows_not_zero,
+        SUM({count_column}) total_count
+      FROM {table_id}
+      WHERE {this_year}"
+    ),
+    bigint = "numeric"
+  )
+
+  rows_not_zero <- download_query(glue::glue(
+    "SELECT * FROM {table_id} WHERE {this_year} AND {count_column} > 0"
+  ))
+  cells <- download_query(glue::glue(
+    "SELECT DISTINCT {paste(cell_columns, collapse = ', ')}
+    FROM {table_id}
+    WHERE {this_year}"
+  ))
+  groups <- download_query(glue::glue(
+    "SELECT DISTINCT {paste(group_columns, collapse = ', ')}
+    FROM {table_id}
+    WHERE {this_year}"
+  ))
+  stopifnot(
+    nrow(rows_not_zero) == table_totals$number_rows_not_zero,
+    # Every cell has a row for every group
+    nrow(cells) * nrow(groups) == table_totals$number_rows
+  )
+
+  value_columns <- setdiff(
+    names(rows_not_zero),
+    c(cell_columns, group_columns)
+  )
+  # Same column order and types as the table
+  schema <- arrow::arrow_table(rows_not_zero[0, ])$schema
+
+  # Chunks of first_column values, in sort order, so together they're sorted
+  rows_by_value <- cells |>
+    dplyr::count(
+      dplyr::across(dplyr::all_of(first_column)),
+      name = "number_cells"
+    ) |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(first_column))) |>
+    dplyr::mutate(number_rows = number_cells * nrow(groups))
+  chunks <- split(
+    rows_by_value[[first_column]],
+    (cumsum(rows_by_value$number_rows) - rows_by_value$number_rows) %/%
+      chunk_rows
+  )
+
+  # Write to a temporary file, so a download that fails partway doesn't leave
+  # a file that looks complete
+  temporary_path <- paste0(path, ".tmp")
+  on.exit(unlink(temporary_path), add = TRUE)
+  sink <- arrow::FileOutputStream$create(temporary_path)
+  writer <- arrow::ParquetFileWriter$create(
+    schema,
+    sink,
+    properties = arrow::ParquetWriterProperties$create(
+      names(schema),
+      compression = "zstd"
+    )
+  )
+
+  file_totals <- chunks |>
+    purrr::map(\(values) {
+      chunk <- cells |>
+        dplyr::filter(.data[[first_column]] %in% values) |>
+        dplyr::cross_join(groups) |>
+        # Joins match NA to NA, e.g. a missing vessel type
+        dplyr::left_join(
+          rows_not_zero |>
+            dplyr::filter(.data[[first_column]] %in% values),
+          by = c(cell_columns, group_columns),
+          relationship = "one-to-one",
+          unmatched = "error"
+        ) |>
+        dplyr::mutate(
+          zero_row = is.na(.data[[count_column]]),
+          dplyr::across(
+            dplyr::all_of(value_columns),
+            \(x) replace(x, zero_row, 0L)
+          )
+        ) |>
+        dplyr::select(dplyr::all_of(names(schema))) |>
+        dplyr::arrange(dplyr::across(dplyr::all_of(order_by)))
+
+      writer$WriteTable(
+        arrow::arrow_table(chunk, schema = schema),
+        chunk_size = 1e6
+      )
+
+      tibble::tibble(
+        number_rows = nrow(chunk),
+        number_rows_not_zero = sum(chunk[[count_column]] > 0),
+        total_count = sum(as.numeric(chunk[[count_column]]))
+      )
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::summarize(dplyr::across(dplyr::everything(), sum))
+
+  writer$Close()
+  sink$close()
+
+  stopifnot(
+    file_totals$number_rows == table_totals$number_rows,
+    file_totals$number_rows_not_zero == table_totals$number_rows_not_zero,
+    file_totals$total_count == table_totals$total_count
+  )
+  file.rename(temporary_path, path)
 
   path
 }
