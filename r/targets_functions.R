@@ -394,6 +394,492 @@ download_year_of_zero_filled_bq_table <- function(
   path
 }
 
+#' Upload a data frame to BigQuery a chunk at a time
+#'
+#' @description Like upload_df_to_bq(), for data frames too big to upload in
+#'   one go: bigrquery sends the whole upload as one JSON string, and R
+#'   strings can't be longer than about 2 GB. The first chunk replaces the
+#'   table and the rest are added to it. Like upload_df_to_bq(), numbers are
+#'   rounded to 5 decimal places on the way.
+#' @param df_to_upload Data frame to upload.
+#' @param bq_data_project BigQuery project to save the table in.
+#' @param bq_dataset BigQuery dataset to save the table in.
+#' @param bq_table_name Name of the table.
+#' @param chunk_rows Number of rows to upload at a time.
+#' @return Table metadata, so targets can tell when the table changes.
+upload_df_to_bq_in_chunks <- function(
+  df_to_upload,
+  bq_data_project,
+  bq_dataset,
+  bq_table_name,
+  chunk_rows = 5e5
+) {
+  table <- bigrquery::bq_table(
+    project = bq_data_project,
+    table = bq_table_name,
+    dataset = bq_dataset
+  )
+  fields <- bigrquery::as_bq_fields(df_to_upload)
+
+  df_to_upload |>
+    split((seq_len(nrow(df_to_upload)) - 1) %/% chunk_rows) |>
+    purrr::iwalk(\(chunk, i) {
+      bigrquery::bq_table_upload(
+        table,
+        values = chunk,
+        fields = fields,
+        write_disposition = if (i == "0") "WRITE_TRUNCATE" else "WRITE_APPEND"
+      )
+    })
+
+  meta <- bigrquery::bq_table_meta(table)
+  stopifnot(as.numeric(meta$numRows) == nrow(df_to_upload))
+  meta
+}
+
+# Rings around attacks: weather ----
+
+#' Distance between points on a sphere, in km
+#'
+#' @description Haversine distance, with the mean Earth radius. BigQuery's
+#'   ST_DISTANCE() also measures distance on a sphere, so rings drawn with
+#'   this match the rings in sql/attack_sphere_rings.sql.
+#' @param lon1,lat1,lon2,lat2 Longitudes and latitudes (degrees).
+#' @return Distance (km).
+distance_on_sphere_km <- function(lon1, lat1, lon2, lat2) {
+  earth_radius_km <- 6371.0088
+  to_radians <- pi / 180
+  a <- sin((lat2 - lat1) * to_radians / 2)^2 +
+    cos(lat1 * to_radians) *
+      cos(lat2 * to_radians) *
+      sin((lon2 - lon1) * to_radians / 2)^2
+  2 * earth_radius_km * asin(pmin(1, sqrt(a)))
+}
+
+#' Small cells around a set of attacks, to weight weather pixels by
+#'
+#' @description Splits the area within `sphere_radius_km` of any attack into
+#'   small cells, with each cell's area and whether its centre is at sea (not
+#'   on land in Natural Earth's 1:50m countries). make_ring_pixel_weights()
+#'   adds these up to get how much of each weather pixel is inside each ring,
+#'   and at sea. Cell edges are on multiples of 1 / `cells_per_degree`
+#'   degrees, so each cell falls inside a single ERA5 pixel (0.25 or 0.5
+#'   degree pixels, centred on multiples of 0.25 or 0.5 degrees).
+#' @param attacks Data frame with attack_lon and attack_lat (degrees).
+#' @param sphere_radius_km Outer radius of the last ring (km).
+#' @param cells_per_degree Number of cells per degree. 40 (0.025 degree
+#'   cells) is about 2.8 km.
+#' @return Tibble with lon and lat (cell centres, degrees), area_km2, and
+#'   at_sea.
+make_ring_cells <- function(attacks, sphere_radius_km, cells_per_degree = 40) {
+  # Cell edges have to include every 0.125 degrees (the edges of 0.25 degree
+  # pixels)
+  stopifnot(cells_per_degree %% 8 == 0)
+  earth_radius_km <- 6371.0088
+  to_radians <- pi / 180
+
+  # Furthest north, south, east, and west of any attack that's within
+  # sphere_radius_km, plus a margin
+  angle <- sphere_radius_km / earth_radius_km
+  lat_reach <- angle / to_radians
+  lon_reach <- asin(sin(angle) / cos(attacks$attack_lat * to_radians)) /
+    to_radians
+  margin <- 0.5
+  lon_range <- c(
+    min(attacks$attack_lon - lon_reach),
+    max(attacks$attack_lon + lon_reach)
+  ) +
+    c(-margin, margin)
+  lat_range <- c(
+    min(attacks$attack_lat) - lat_reach,
+    max(attacks$attack_lat) + lat_reach
+  ) +
+    c(-margin, margin)
+
+  # Cell i spans i / cells_per_degree to (i + 1) / cells_per_degree degrees
+  lon_index <- seq(
+    floor(lon_range[1] * cells_per_degree),
+    ceiling(lon_range[2] * cells_per_degree) - 1
+  )
+  lat_index <- seq(
+    floor(lat_range[1] * cells_per_degree),
+    ceiling(lat_range[2] * cells_per_degree) - 1
+  )
+
+  cells <- tidyr::expand_grid(lat_index, lon_index) |>
+    dplyr::mutate(
+      lon = (lon_index + 0.5) / cells_per_degree,
+      lat = (lat_index + 0.5) / cells_per_degree,
+      # Area of a latitude-longitude box on a sphere
+      area_km2 = earth_radius_km^2 *
+        (to_radians / cells_per_degree) *
+        (sin((lat_index + 1) / cells_per_degree * to_radians) -
+          sin(lat_index / cells_per_degree * to_radians))
+    ) |>
+    dplyr::select(lon, lat, area_km2)
+
+  land <- rnaturalearth::ne_countries(scale = 50, returnclass = "sf") |>
+    sf::st_union()
+  on_land <- cells |>
+    sf::st_as_sf(coords = c("lon", "lat"), crs = 4326) |>
+    sf::st_intersects(land) |>
+    lengths()
+
+  cells |>
+    dplyr::mutate(at_sea = on_land == 0)
+}
+
+#' Weights for averaging weather pixels over rings around each attack
+#'
+#' @description For each attack and ring, the weight of each weather pixel is
+#'   the area of the pixel that is both inside the ring and at sea, as a share
+#'   of the ring's sea area in pixels with data, so the weights for a ring add
+#'   up to 1. A ring with no sea in any pixel with data gets the pixel with
+#'   sea and data nearest the attack instead, with from_nearest_pixel = TRUE.
+#'   Rings have the same edges as sql/attack_sphere_rings.sql: each ring
+#'   includes its inner edge but not its outer edge, except the last ring,
+#'   which includes `sphere_radius_km`.
+#' @param attacks Data frame with attack_id, attack_lon, and attack_lat.
+#' @param ring_cells Small cells around the attacks, from make_ring_cells().
+#' @param pixel_degrees Size of the weather pixels (degrees). Pixels are
+#'   centred on multiples of this.
+#' @param ring_inner_radii_km Inner radius of each ring (km).
+#' @param sphere_radius_km Outer radius of the last ring (km).
+#' @param pixels_with_data Optional data frame with lon and lat of the pixels
+#'   that have data, e.g. sea pixels in a wave model. NULL means all pixels.
+#' @return Tibble with attack_id, inner_radius_km, outer_radius_km, lon and
+#'   lat (pixel centres), weight, and from_nearest_pixel.
+make_ring_pixel_weights <- function(
+  attacks,
+  ring_cells,
+  pixel_degrees,
+  ring_inner_radii_km,
+  sphere_radius_km,
+  pixels_with_data = NULL
+) {
+  rings <- tibble::tibble(
+    inner_radius_km = as.integer(ring_inner_radii_km),
+    outer_radius_km = as.integer(c(ring_inner_radii_km[-1], sphere_radius_km))
+  )
+
+  # Pixel each cell is in. Cell centres are never on a pixel edge.
+  cells <- ring_cells |>
+    dplyr::mutate(
+      pixel_lon = round(lon / pixel_degrees) * pixel_degrees,
+      pixel_lat = round(lat / pixel_degrees) * pixel_degrees
+    )
+  pixels <- cells |>
+    dplyr::summarize(
+      has_sea = any(at_sea),
+      .by = c(pixel_lon, pixel_lat)
+    ) |>
+    dplyr::mutate(has_data = TRUE)
+  if (!is.null(pixels_with_data)) {
+    pixels <- pixels |>
+      dplyr::mutate(
+        has_data = paste(pixel_lon, pixel_lat) %in%
+          paste(pixels_with_data$lon, pixels_with_data$lat)
+      )
+  }
+  cells <- cells |>
+    dplyr::left_join(pixels, by = c("pixel_lon", "pixel_lat")) |>
+    dplyr::filter(at_sea, has_data)
+  pixels_to_fall_back_on <- pixels |>
+    dplyr::filter(has_sea, has_data)
+
+  # Cells within reach of an attack, to save working out every distance
+  lat_reach <- sphere_radius_km / 6371.0088 * 180 / pi + pixel_degrees
+
+  attacks |>
+    dplyr::select(attack_id, attack_lon, attack_lat) |>
+    purrr::pmap(\(attack_id, attack_lon, attack_lat) {
+      lon_reach <- lat_reach / cos((abs(attack_lat) + lat_reach) * pi / 180)
+      weights <- cells |>
+        dplyr::filter(
+          abs(lat - attack_lat) <= lat_reach,
+          abs(lon - attack_lon) <= lon_reach
+        ) |>
+        dplyr::mutate(
+          distance_km = distance_on_sphere_km(attack_lon, attack_lat, lon, lat)
+        ) |>
+        dplyr::filter(distance_km <= sphere_radius_km) |>
+        dplyr::mutate(
+          inner_radius_km = rings$inner_radius_km[
+            findInterval(distance_km, rings$inner_radius_km)
+          ]
+        ) |>
+        dplyr::summarize(
+          weight = sum(area_km2),
+          .by = c(inner_radius_km, pixel_lon, pixel_lat)
+        ) |>
+        dplyr::mutate(
+          weight = weight / sum(weight),
+          from_nearest_pixel = FALSE,
+          .by = inner_radius_km
+        )
+
+      # Rings with no sea in any pixel with data
+      nearest_pixel <- pixels_to_fall_back_on |>
+        dplyr::slice_min(
+          distance_on_sphere_km(attack_lon, attack_lat, pixel_lon, pixel_lat),
+          n = 1,
+          with_ties = FALSE
+        )
+      fallback <- rings |>
+        dplyr::filter(!inner_radius_km %in% weights$inner_radius_km) |>
+        dplyr::select(inner_radius_km) |>
+        dplyr::mutate(
+          pixel_lon = nearest_pixel$pixel_lon,
+          pixel_lat = nearest_pixel$pixel_lat,
+          weight = 1,
+          from_nearest_pixel = TRUE
+        )
+
+      dplyr::bind_rows(weights, fallback) |>
+        dplyr::mutate(attack_id = attack_id, .before = 1)
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::left_join(rings, by = "inner_radius_km") |>
+    dplyr::select(
+      attack_id,
+      inner_radius_km,
+      outer_radius_km,
+      lon = pixel_lon,
+      lat = pixel_lat,
+      weight,
+      from_nearest_pixel
+    )
+}
+
+#' Read one year of a daily ERA5 variable for a set of pixels
+#'
+#' @param file Path to a daily ERA5 netCDF file, with longitudes from 0 to
+#'   360 and dimensions longitude, latitude, and valid_time.
+#' @param variable Variable to read, e.g. "u10".
+#' @param pixels Data frame with lon (-180 to 180) and lat of the pixel
+#'   centres to read.
+#' @param pixel_degrees Grid spacing of the file (degrees).
+#' @return Matrix with a row for each pixel, in the order of `pixels`, and a
+#'   column for each day. The dates are in its "dates" attribute.
+read_era5_daily_pixels <- function(file, variable, pixels, pixel_degrees) {
+  nc <- tidync::tidync(file) |>
+    tidync::activate(variable)
+
+  units <- nc$attribute |>
+    dplyr::filter(.data$variable == "valid_time", .data$name == "units") |>
+    dplyr::pull(value) |>
+    unlist()
+  stopifnot(grepl("^days since ", units))
+  first_date <- as.Date(sub("^days since ", "", units))
+
+  # Longitudes in the file run from 0 to 360, so pixels east and west of 0
+  # degrees are read as two blocks
+  lat_range <- range(pixels$lat) + c(-1, 1) * pixel_degrees / 2
+  blocks <- split(pixels$lon %% 360, pixels$lon < 0) |>
+    purrr::map(\(lon_360) {
+      lon_range <- range(lon_360) + c(-1, 1) * pixel_degrees / 2
+      block <- nc |>
+        tidync::hyper_filter(
+          longitude = longitude >= lon_range[1] & longitude <= lon_range[2],
+          latitude = latitude >= lat_range[1] & latitude <= lat_range[2]
+        )
+      axes <- tidync::hyper_transforms(block)
+      values <- tidync::hyper_array(block, select_var = variable)[[variable]]
+      # Longitude varies fastest, then latitude, then day
+      dim(values) <- c(prod(dim(values)[1:2]), dim(values)[3])
+      list(
+        pixels = tidyr::expand_grid(
+          lat = axes$latitude$latitude[axes$latitude$selected],
+          lon = axes$longitude$longitude[axes$longitude$selected]
+        ),
+        values = values,
+        days = axes$valid_time$valid_time[axes$valid_time$selected]
+      )
+    })
+  stopifnot(length(unique(purrr::map(blocks, "days"))) == 1)
+
+  read_pixels <- purrr::map(blocks, "pixels") |>
+    dplyr::bind_rows() |>
+    dplyr::mutate(lon = ifelse(lon > 180, lon - 360, lon))
+  rows <- match(
+    paste(
+      round(pixels$lon / pixel_degrees),
+      round(pixels$lat / pixel_degrees)
+    ),
+    paste(
+      round(read_pixels$lon / pixel_degrees),
+      round(read_pixels$lat / pixel_degrees)
+    )
+  )
+  stopifnot(!anyNA(rows))
+
+  values <- purrr::map(blocks, "values") |>
+    purrr::reduce(rbind)
+  values <- values[rows, , drop = FALSE]
+  attr(values, "dates") <- first_date + blocks[[1]]$days
+  values
+}
+
+#' Pixels with data on every day of a daily ERA5 file
+#'
+#' @description For variables that only exist at sea, like wave height, to
+#'   pass to make_ring_pixel_weights().
+#' @param file Path to a daily ERA5 netCDF file.
+#' @param variable Variable to check, e.g. "swh".
+#' @param ring_cells Small cells around the attacks, from make_ring_cells().
+#' @param pixel_degrees Grid spacing of the file (degrees).
+#' @return Tibble with lon and lat of the pixels with data on every day.
+find_era5_pixels_with_data <- function(
+  file,
+  variable,
+  ring_cells,
+  pixel_degrees
+) {
+  pixels <- ring_cells |>
+    dplyr::distinct(
+      lon = round(lon / pixel_degrees) * pixel_degrees,
+      lat = round(lat / pixel_degrees) * pixel_degrees
+    )
+  values <- read_era5_daily_pixels(file, variable, pixels, pixel_degrees)
+  missing_days <- rowSums(is.na(values))
+  # A pixel should have data on every day or none
+  stopifnot(all(missing_days %in% c(0, ncol(values))))
+  pixels[missing_days == 0, ]
+}
+
+#' Daily wind and wave height averaged over rings around each attack
+#'
+#' @description For one year, averages daily ERA5 wind (u and v at 10 m) and
+#'   significant wave height over each ring, using pixel weights from
+#'   make_ring_pixel_weights(). Wind is a vector mean, as in
+#'   process_wind_data(): u and v are averaged first, and speed and direction
+#'   come from the averages.
+#'
+#'   The daily files are ERA5 post-processed daily statistics on single
+#'   levels, from the Copernicus Climate Data Store
+#'   (https://cds.climate.copernicus.eu/datasets/derived-era5-single-levels-daily-statistics),
+#'   downloaded between 2026-03-23 and 2026-03-29 (the dates in the files'
+#'   history attributes), except the 2017 v10 file (see below). They're
+#'   daily means for UTC days: u10 and v10 at
+#'   0.25 degrees, and swh at 0.5 degrees, one file per variable and year.
+#'   The wave files were noted as daily means of 6-hourly data when they were
+#'   downloaded. The wind files don't say, but their monthly averages differ
+#'   from ERA5's monthly means (the file process_wind_data() reads) by 0.03
+#'   m/s on average around the Gulf of Guinea, so they weren't made from
+#'   hourly data either.
+#'
+#'   The function stops if a file's dates aren't all in `year`. That's how we
+#'   found, on 2026-12-14, that the 2017 v10 file on Box was a copy of the
+#'   2021 file. We downloaded 2017 v10 again the same day and checked it: same
+#'   grid and processing as the other years, every day of 2017 once, and
+#'   monthly averages 0.03 m/s from ERA5's 2017 monthly means on average,
+#'   the same as for 2016 and 2018.
+#' @param year Year to average.
+#' @param wind_u_file,wind_v_file,wave_file Paths to that year's daily ERA5
+#'   files, for u10, v10, and swh.
+#' @param wind_weights,wave_weights Pixel weights for the wind (0.25 degree)
+#'   and wave (0.5 degree) grids, from make_ring_pixel_weights().
+#' @return Tibble with a row for each attack, ring, and day of the year:
+#'   attack_id, date, inner_radius_km, outer_radius_km, wind_speed_ms,
+#'   wind_direction_degrees (the direction the wind blows toward, clockwise
+#'   from north, as in process_wind_data()), surface_wave_height_m,
+#'   wind_from_nearest_pixel, and wave_from_nearest_pixel.
+make_ring_weather <- function(
+  year,
+  wind_u_file,
+  wind_v_file,
+  wave_file,
+  wind_weights,
+  wave_weights
+) {
+  # Weighted mean of each ring, for each day
+  ring_means <- function(weights, file, variable, pixel_degrees) {
+    pixels <- dplyr::distinct(weights, lon, lat)
+    rings <- dplyr::distinct(weights, attack_id, inner_radius_km)
+    values <- read_era5_daily_pixels(file, variable, pixels, pixel_degrees)
+    dates <- attr(values, "dates")
+    # Pixels with weight should have data every day
+    stopifnot(
+      !anyNA(values),
+      all(lubridate::year(dates) == year),
+      !anyDuplicated(dates)
+    )
+
+    weight_matrix <- matrix(0, nrow(rings), nrow(pixels))
+    weight_matrix[cbind(
+      match(
+        paste(weights$attack_id, weights$inner_radius_km),
+        paste(rings$attack_id, rings$inner_radius_km)
+      ),
+      match(
+        paste(weights$lon, weights$lat),
+        paste(pixels$lon, pixels$lat)
+      )
+    )] <- weights$weight
+
+    # Rings vary fastest, then days, as in the matrix product
+    tidyr::expand_grid(date = dates, rings) |>
+      dplyr::mutate(value = as.vector(weight_matrix %*% values))
+  }
+
+  wind_u <- ring_means(wind_weights, wind_u_file, "u10", 0.25)
+  wind_v <- ring_means(wind_weights, wind_v_file, "v10", 0.25)
+  wave <- ring_means(wave_weights, wave_file, "swh", 0.5)
+
+  ring_info <- wind_weights |>
+    dplyr::summarize(
+      wind_from_nearest_pixel = any(from_nearest_pixel),
+      .by = c(attack_id, inner_radius_km, outer_radius_km)
+    ) |>
+    dplyr::left_join(
+      wave_weights |>
+        dplyr::summarize(
+          wave_from_nearest_pixel = any(from_nearest_pixel),
+          .by = c(attack_id, inner_radius_km)
+        ),
+      by = c("attack_id", "inner_radius_km"),
+      relationship = "one-to-one"
+    )
+
+  key <- c("attack_id", "inner_radius_km", "date")
+  wind_u |>
+    dplyr::rename(u_ms = value) |>
+    dplyr::left_join(
+      wind_v |> dplyr::rename(v_ms = value),
+      by = key,
+      relationship = "one-to-one"
+    ) |>
+    dplyr::left_join(
+      wave |> dplyr::rename(surface_wave_height_m = value),
+      by = key,
+      relationship = "one-to-one"
+    ) |>
+    dplyr::left_join(
+      ring_info,
+      by = c("attack_id", "inner_radius_km"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::mutate(
+      wind_speed_ms = sqrt(u_ms^2 + v_ms^2),
+      # Same formula as process_wind_data(): the direction the wind blows
+      # toward, in degrees clockwise from north
+      wind_direction_degrees = (270 - atan2(v_ms, u_ms) * 180 / pi + 180) %%
+        360
+    ) |>
+    dplyr::select(
+      attack_id,
+      date,
+      inner_radius_km,
+      outer_radius_km,
+      wind_speed_ms,
+      wind_direction_degrees,
+      surface_wave_height_m,
+      wind_from_nearest_pixel,
+      wave_from_nearest_pixel
+    ) |>
+    dplyr::arrange(attack_id, inner_radius_km, date)
+}
+
 # This function pulls GFW data locally from a specific table
 pull_gfw_data_locally <- function(
   bq_table_name,

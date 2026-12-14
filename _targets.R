@@ -877,6 +877,146 @@ list(
     pattern = map(attack_sphere_data_years),
     format = "file"
   ),
+  # Weather in the same rings ----
+  # Attacks in the Gulf of Guinea hotspot: the same ones that
+  # sql/attack_sphere_rings.sql selects from asam_data_bq
+  tar_target(
+    name = gulf_of_guinea_attacks,
+    asam_data |>
+      sf::st_drop_geometry() |>
+      dplyr::filter(
+        dplyr::between(
+          lon,
+          gulf_of_guinea_hotspot$lon_min,
+          gulf_of_guinea_hotspot$lon_max
+        ),
+        dplyr::between(
+          lat,
+          gulf_of_guinea_hotspot$lat_min,
+          gulf_of_guinea_hotspot$lat_max
+        )
+      ) |>
+      dplyr::select(attack_id = reference, attack_lon = lon, attack_lat = lat)
+  ),
+  # Daily ERA5 wind (0.25 degrees) and wave height (0.5 degrees), one file per
+  # year and variable, downloaded in March 2026. The 2017 v file was a copy
+  # of the 2021 file, so it was downloaded again on 2026-12-14. See
+  # make_ring_weather() for the source.
+  tar_target(
+    name = era5_daily_wind_u_files,
+    stringr::str_glue(
+      "data/raw/era5_wind/daily/wind_u_component/",
+      "era5_wind_speed_u_component_daily_average_{attack_sphere_data_years}.nc"
+    ),
+    pattern = map(attack_sphere_data_years),
+    format = "file"
+  ),
+  tar_target(
+    name = era5_daily_wind_v_files,
+    stringr::str_glue(
+      "data/raw/era5_wind/daily/wind_v_component/",
+      "era5_wind_speed_v_component_daily_average_{attack_sphere_data_years}.nc"
+    ),
+    pattern = map(attack_sphere_data_years),
+    format = "file"
+  ),
+  tar_target(
+    name = era5_daily_wave_files,
+    stringr::str_glue(
+      "data/raw/era5_surface_wave_height/daily/",
+      "era5_surface_wave_height_daily_average_{attack_sphere_data_years}.nc"
+    ),
+    pattern = map(attack_sphere_data_years),
+    format = "file"
+  ),
+  # Small cells (0.025 degrees, about 2.8 km) within 450 km of an attack, with
+  # their area and whether they're at sea, to weight weather pixels by
+  tar_target(
+    name = gulf_of_guinea_ring_cells,
+    make_ring_cells(gulf_of_guinea_attacks, sphere_radius_km = 450)
+  ),
+  # Wave pixels with data (the wave model's sea), from the first year
+  tar_target(
+    name = era5_wave_pixels_with_data,
+    find_era5_pixels_with_data(
+      era5_daily_wave_files[1],
+      variable = "swh",
+      ring_cells = gulf_of_guinea_ring_cells,
+      pixel_degrees = 0.5
+    )
+  ),
+  # Weight of each weather pixel in each ring: the share of the ring's sea
+  # area that's in the pixel. Same rings as attack_sphere_rings_bq.
+  tar_target(
+    name = gulf_of_guinea_ring_wind_weights,
+    make_ring_pixel_weights(
+      gulf_of_guinea_attacks,
+      ring_cells = gulf_of_guinea_ring_cells,
+      pixel_degrees = 0.25,
+      ring_inner_radii_km = c(0, 80, 160, 300),
+      sphere_radius_km = 450
+    )
+  ),
+  tar_target(
+    name = gulf_of_guinea_ring_wave_weights,
+    make_ring_pixel_weights(
+      gulf_of_guinea_attacks,
+      ring_cells = gulf_of_guinea_ring_cells,
+      pixel_degrees = 0.5,
+      ring_inner_radii_km = c(0, 80, 160, 300),
+      sphere_radius_km = 450,
+      pixels_with_data = era5_wave_pixels_with_data
+    )
+  ),
+  # Daily wind and wave height in each ring around each attack, one year at a
+  # time. Join to the traffic data by attack_id, date, inner_radius_km, and
+  # outer_radius_km.
+  tar_target(
+    name = attack_sphere_ring_weather,
+    make_ring_weather(
+      year = attack_sphere_data_years,
+      wind_u_file = era5_daily_wind_u_files,
+      wind_v_file = era5_daily_wind_v_files,
+      wave_file = era5_daily_wave_files,
+      wind_weights = gulf_of_guinea_ring_wind_weights,
+      wave_weights = gulf_of_guinea_ring_wave_weights
+    ),
+    pattern = map(
+      attack_sphere_data_years,
+      era5_daily_wind_u_files,
+      era5_daily_wind_v_files,
+      era5_daily_wave_files
+    )
+  ),
+  # Save the ring weather for collaborators who use Box, and upload it to
+  # BigQuery to join to the traffic tables there
+  tar_target(
+    name = attack_sphere_ring_weather_file,
+    {
+      directory <- file.path(
+        "data/processed",
+        paste0("attack_sphere_ring_weather_gulf_of_guinea_v_", model_version)
+      )
+      dir.create(directory, showWarnings = FALSE)
+      save_as_parquet(
+        attack_sphere_ring_weather,
+        file.path(directory, paste0(basename(directory), ".parquet"))
+      )
+    },
+    format = "file"
+  ),
+  tar_target(
+    name = attack_sphere_ring_weather_bq,
+    upload_df_to_bq_in_chunks(
+      df_to_upload = attack_sphere_ring_weather,
+      bq_data_project = bq_data_project,
+      bq_dataset = bq_dataset,
+      bq_table_name = paste0(
+        "attack_sphere_ring_weather_gulf_of_guinea_v_",
+        model_version
+      )
+    )
+  ),
   # Make figure with global map showing attacks shipping activity
   # As well as time series of attack
   tar_file_read(
