@@ -112,7 +112,8 @@ list(
     name = weather_pixel_size,
     5
   ),
-  # Process wind data to 5x5 degree grids
+  # Process monthly ERA5 wind (0.25 degrees, 2012-2023, downloaded 2025-08-05)
+  # to 5x5 degree grids. See process_wind_data() for the source.
   tar_file_read(
     name = wind_data,
     command = "data/raw/era5_wind/era5_monthly_average_wind_08052025.nc",
@@ -133,7 +134,8 @@ list(
       )
     )
   ),
-  # Process monthly wave data to 5x5 degree grids
+  # Process monthly ERA5 wave height (0.5 degrees, 2012-2023, downloaded
+  # 2025-08-05) to 5x5 degree grids. See process_wave_data() for the source.
   tar_file_read(
     name = wave_data,
     command = file.path(
@@ -142,7 +144,7 @@ list(
     ),
     read = process_wave_data(!!.x, pixel_size = weather_pixel_size)
   ),
-  # Upload wind data to BQ
+  # Upload monthly wave data to BQ
   tar_target(
     name = wave_data_bq,
     upload_df_to_bq(

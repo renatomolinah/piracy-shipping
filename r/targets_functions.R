@@ -566,10 +566,13 @@ make_map_with_attack_timeseries_figure <- function(
 }
 
 process_wind_data <- function(wind_file, pixel_size) {
-  # ERA5 monthly averaged data downloaded from Copernicus, 2012-2024
-  # We get the u10 and v10 wind components, which come at monthly 0.25x0.25 degree resolution
-  # We use the monthly reanalysis data
+  # ERA5 monthly averaged reanalysis on single levels, from the Copernicus
+  # Climate Data Store, downloaded on 2025-08-05 (the date in the file name and
+  # in the file's history attribute):
   # https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-monthly-means?tab=download
+  # 10 m u and v wind components (u10 and v10), monthly means, at 0.25 x 0.25
+  # degrees, January 2012 to December 2023. The wave heights in
+  # process_wave_data() come from the same download.
 
   # Load u component
   wind_u <- tidync::tidync(wind_file) |>
@@ -630,8 +633,16 @@ process_wind_data <- function(wind_file, pixel_size) {
     dplyr::inner_join(wind_v, by = c("lon_bin", "lat_bin", "date")) |>
     dplyr::mutate(
       wind_speed_ms = sqrt(u_ms^2 + v_ms^2),
-      # Also use average u and v to calculate wind direction in degrees, where 0 degrees means wind is coming from the north, 90 degrees means wind is coming from the east, etc.
-      # https://www.eol.ucar.edu/content/wind-direction-quick-reference
+      # Wind direction in degrees clockwise from north, from the average u and
+      # v. 270 - atan2(v, u) * 180 / pi is the direction the wind comes from
+      # (https://www.eol.ucar.edu/content/wind-direction-quick-reference), and
+      # adding 180 turns it around, so this is the direction the wind blows
+      # toward: 0 degrees is a wind blowing north (from the south), 90 degrees
+      # is a wind blowing east (from the west), etc. So wind_vector in
+      # sql/voyage_data.sql and sql/trip_level_weather_data.sql,
+      # COS(RADIANS(wind_direction_degrees - heading)) * wind_speed_ms, is
+      # positive for a tailwind and negative for a headwind, since heading is
+      # the vessel's AIS heading, also clockwise from north.
       # https://stackoverflow.com/a/12632531
       wind_direction_degrees = (270 - atan2(v_ms, u_ms) * 180 / pi + 180) %% 360
     ) |>
@@ -997,14 +1008,21 @@ make_suez_canal_cape_good_hope_timeseries_figure <- function(
 
 # Process wave height data
 process_wave_data <- function(wave_file, pixel_size) {
-  # ERA5 post-processed daily statistics on single levels from 1940 to present
-  # We get the surface wave height ("Significant height of combined wind waves and swell")
-  # Data represent the daily mean value for each location, using the 6-hour frequency data as the basis
-  # UTC+00:00 time zone
-  # From reanalysis product
-  # So these are 'surface wave height' values
+  # ERA5 monthly averaged reanalysis on single levels, from the Copernicus
+  # Climate Data Store, downloaded on 2025-08-05 with the wind in
+  # process_wind_data():
+  # https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels-monthly-means?tab=download
+  # Significant height of combined wind waves and swell (swh), which we call
+  # surface wave height, monthly means, at 0.5 x 0.5 degrees (the wave model's
+  # grid), January 2012 to December 2023. swh only exists at sea, and
+  # hyper_tibble() drops the missing land pixels, so the means below are over
+  # sea pixels only.
+  # In March and April 2026, this function was also used on the daily files in
+  # data/raw/era5_surface_wave_height/daily (ERA5 post-processed daily
+  # statistics: daily means of 6-hourly data, for UTC days), but that was
+  # removed from the pipeline on 2026-04-09.
 
-  # Load u component
+  # Load wave height
   tidync::tidync(wave_file) |>
     tidync::activate("swh") |>
     tidync::hyper_tibble() |>

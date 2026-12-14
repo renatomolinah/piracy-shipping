@@ -43,7 +43,7 @@ Before the first run, point `targets` at a local cache directory with `targets::
 
 In overview, the pipeline:
 
-1. Processes the raw piracy-attack, wind, and fuel data in R.
+1. Processes the raw piracy-attack, weather, and fuel data in R. Weather is ERA5 from the Copernicus Climate Data Store: monthly means of 10 m wind and wave height (2012–2023, downloaded 2025-08-05) for the gridded and voyage-level data, and daily means (downloaded March 2026) for the attack-sphere rings. Wind direction is the direction the wind blows toward, clockwise from north.
 2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions by vessel class in 0–80, 80–160, 160–300, and 300–450 km rings around each attack in the Gulf of Guinea hotspot, plus a table of the `0.5°` pixels around each attack. A second version of the rings also splits each vessel class by size, using the same tonnage deciles as the voyage-level analysis, with 0s for every vessel class and decile combination with no trips. Summed over deciles, it gives the first. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level and attack-sphere datasets are pulled locally as yearly parquet files.
 3. Estimates the grid-cell and voyage-level models, including robustness checks.
 4. Generates the final figures and tables.
