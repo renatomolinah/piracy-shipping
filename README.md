@@ -43,8 +43,8 @@ Before the first run, point `targets` at a local cache directory with `targets::
 
 In overview, the pipeline:
 
-1. Processes the raw piracy-attack, wind, and fuel data in R.
-2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions by vessel class in 0–80, 80–160, 160–300, and 300–450 km rings around each attack in the Gulf of Guinea hotspot, plus a table of the `0.5°` pixels around each attack. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level and attack-sphere datasets are pulled locally as yearly parquet files.
+1. Processes the raw piracy-attack, weather, and fuel data in R. Weather is ERA5 from the Copernicus Climate Data Store: monthly means of 10 m wind and wave height (2012–2023, downloaded 2025-08-05) for the gridded and voyage-level data, and daily means (downloaded March 2026) for the attack-sphere rings. Wind direction is the direction the wind blows toward, clockwise from north.
+2. Runs BigQuery SQL queries to build ungridded, gridded, and voyage-level datasets with the piracy-attack, wind, and fuel covariates. It also builds an attack-sphere dataset, with daily trips, distance, costs, and emissions by vessel class in 0–80, 80–160, 160–300, and 300–450 km rings around each attack in the Gulf of Guinea hotspot, plus a table of the `0.5°` pixels around each attack. A second version of the rings also splits each vessel class by size, using the same tonnage deciles as the voyage-level analysis, with 0s for every vessel class and decile combination with no trips. Summed over deciles, it gives the first. Daily wind and wave height for the same attacks, dates, and rings are in a separate table, to join to either version by `attack_id`, `date`, `inner_radius_km`, and `outer_radius_km`. They come from daily ERA5 data (wind at `0.25°`, wave height at `0.5°`), averaged over each ring with each pixel weighted by its area inside the ring and at sea (sea is anywhere outside Natural Earth's 1:50m countries, worked out on a `0.025°` grid). Wind speed and direction come from the mean u and v wind components, as in the voyage-level data. A ring with no sea in any pixel with data gets the nearest pixel that has both. Interim datasets (e.g., the `0.5°` gridded dataset) are materialized in BigQuery; the voyage-level and attack-sphere datasets are pulled locally as yearly parquet files.
 3. Estimates the grid-cell and voyage-level models, including robustness checks.
 4. Generates the final figures and tables.
 
@@ -56,7 +56,7 @@ A self-contained replication package that bundles the processed, redistributable
 
 ## AI use disclosure
 
-Claude Code (Anthropic) was used to help write the attack-sphere ring and queen-neighbor queries (`sql/attack_sphere_rings.sql` and `sql/attack_queen_neighbors.sql`), their targets in `_targets.R`, and the attack-sphere download (`download_year_of_bq_table()` in `r/targets_functions.R`).
+Claude Code (Anthropic) was used to help write the attack-sphere ring and queen-neighbor queries (`sql/attack_sphere_rings.sql`, `sql/attack_sphere_rings_tonnage_decile.sql`, and `sql/attack_queen_neighbors.sql`), their targets in `_targets.R`, and the attack-sphere query, download, and ring weather functions (`run_gfw_query_partitioned()`, `download_year_of_bq_table()`, `download_year_of_zero_filled_bq_table()`, `upload_df_to_bq_in_chunks()`, and `make_ring_cells()` through `make_ring_weather()` in `r/targets_functions.R`).
 
 ## License
 
